@@ -38,6 +38,16 @@ TEST(GenericDeleteTest, Null) {
   EXPECT_EQ(del.IsDeleted({check_array}, 3, 0), false);
 }
 
+TEST(GenericDeleteTest, ComparesEntireKeyLargerThan64KiB) {
+  const std::string prefix(64 * 1024, 'x');
+  const auto keys = CreateArray<arrow::StringBuilder>(OptionalVector<std::string>{prefix + 'a', prefix + 'b'});
+  GenericEqualityDelete del(std::make_shared<MemoryState>(std::nullopt, false));
+
+  ASSERT_OK(del.Add({keys}, 1, 0));
+  EXPECT_TRUE(del.IsDeleted({keys}, 0, 0));
+  EXPECT_FALSE(del.IsDeleted({keys}, 1, 0));
+}
+
 TEST(SpecializedMultipleColumnDelete, Nulls) {
   auto del_array1 = CreateArray<arrow::Int32Builder>(OptionalVector<int16_t>{-1, std::nullopt, std::nullopt});
   auto del_array2 = CreateArray<arrow::Int32Builder>(OptionalVector<int16_t>{std::nullopt, -2, std::nullopt});
