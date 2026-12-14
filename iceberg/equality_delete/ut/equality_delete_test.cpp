@@ -8,13 +8,17 @@
 #include "arrow/filesystem/localfs.h"
 #include "arrow/result.h"
 #include "arrow/status.h"
+#include "arrow/table.h"
+#include "arrow/util/key_value_metadata.h"
 #include "gtest/gtest.h"
 #include "iceberg/equality_delete/common.h"
 #include "iceberg/equality_delete/handler.h"
+#include "iceberg/test_utils/arrow_array.h"
 #include "iceberg/test_utils/assertions.h"
 #include "iceberg/test_utils/scoped_temp_dir.h"
 #include "iceberg/test_utils/write.h"
 #include "parquet/arrow/reader.h"
+#include "parquet/arrow/writer.h"
 
 namespace iceberg {
 namespace {
@@ -103,6 +107,38 @@ TEST_F(EqualityDeleteHandlerTest, SanityCheck) {
     EXPECT_EQ(handler.IsDeleted(2), true);
     EXPECT_EQ(handler.IsDeleted(3), false);
   }
+}
+
+TEST_F(EqualityDeleteHandlerTest, MatchesRegularAndLargeOffsets) {
+  const std::string code = "A123";
+  const std::string bytes("\0\xff", 2);
+  const auto delete_codes = CreateArray<arrow::LargeStringBuilder>(OptionalVector<std::string>{code, std::nullopt});
+  const auto delete_bytes = CreateArray<arrow::BinaryBuilder>(OptionalVector<std::string>{bytes, ""});
+  const auto schema = arrow::schema({
+      arrow::field("code", delete_codes->type(), arrow::key_value_metadata({"PARQUET:field_id"}, {"1"})),
+      arrow::field("payload", delete_bytes->type(), arrow::key_value_metadata({"PARQUET:field_id"}, {"2"})),
+  });
+  const std::string path = (dir_.path() / "large_delete.parquet").string();
+  ASSIGN_OR_FAIL(auto output, fs_->OpenOutputStream(path));
+  const auto writer_props = parquet::ArrowWriterProperties::Builder().store_schema()->build();
+  ASSERT_OK(parquet::arrow::WriteTable(*arrow::Table::Make(schema, {delete_codes, delete_bytes}),
+                                       arrow::default_memory_pool(), output, 2, parquet::default_writer_properties(),
+                                       writer_props));
+  ASSERT_OK(output->Close());
+
+  auto handler = MakeHandler(std::nullopt, true, std::nullopt, true);
+  ASSERT_OK(handler.AppendDelete(GetFileUrl("large_delete.parquet"), {1, 2}, 1));
+  ASSERT_TRUE(handler.PrepareDeletesForFile(0));
+  const auto codes =
+      CreateArray<arrow::StringBuilder>(OptionalVector<std::string>{code, "B456", code, std::nullopt, ""});
+  const auto payloads = CreateArray<arrow::LargeBinaryBuilder>(OptionalVector<std::string>{bytes, bytes, "", "", ""});
+  handler.PrepareDeletesForBatch({{1, codes}, {2, payloads}});
+
+  EXPECT_TRUE(handler.IsDeleted(0));
+  EXPECT_FALSE(handler.IsDeleted(1));
+  EXPECT_FALSE(handler.IsDeleted(2));
+  EXPECT_TRUE(handler.IsDeleted(3));
+  EXPECT_FALSE(handler.IsDeleted(4));
 }
 
 TEST_F(EqualityDeleteHandlerTest, SanityCheckDataLayerGreater) {

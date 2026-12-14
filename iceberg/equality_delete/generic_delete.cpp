@@ -19,6 +19,10 @@ size_t GetWidth(const std::shared_ptr<arrow::Array>& array, int row) {
       return sizeof(ValueLength) + static_cast<const arrow::StringArray*>(array.get())->GetView(row).size();
     case arrow::Type::BINARY:
       return sizeof(ValueLength) + static_cast<const arrow::BinaryArray*>(array.get())->GetView(row).size();
+    case arrow::Type::LARGE_STRING:
+      return sizeof(ValueLength) + static_cast<const arrow::LargeStringArray*>(array.get())->GetView(row).size();
+    case arrow::Type::LARGE_BINARY:
+      return sizeof(ValueLength) + static_cast<const arrow::LargeBinaryArray*>(array.get())->GetView(row).size();
     case arrow::Type::FIXED_SIZE_BINARY:
     case arrow::Type::DECIMAL128:
       return sizeof(ValueLength) + array->type()->byte_width();
@@ -75,6 +79,10 @@ size_t WriteToData(const std::shared_ptr<arrow::Array>& array, int row, uint8_t*
     case arrow::Type::BINARY:
       return WriteStringViewToData(static_cast<const arrow::BinaryArray*>(array.get())->GetView(row), data);
       break;
+    case arrow::Type::LARGE_STRING:
+      return WriteStringViewToData(static_cast<const arrow::LargeStringArray*>(array.get())->GetView(row), data);
+    case arrow::Type::LARGE_BINARY:
+      return WriteStringViewToData(static_cast<const arrow::LargeBinaryArray*>(array.get())->GetView(row), data);
     case arrow::Type::FIXED_SIZE_BINARY:
       return WriteStringViewToData(static_cast<const arrow::FixedSizeBinaryArray*>(array.get())->GetView(row), data);
       break;
