@@ -1,5 +1,6 @@
 #include "iceberg/equality_delete/generic_delete.h"
 
+#include <limits>
 #include <utility>
 
 #include "arrow/array.h"
@@ -8,18 +9,25 @@
 namespace iceberg {
 
 namespace {
-int GetWidth(const std::shared_ptr<arrow::Array>& array, int row) {
-  int width = array->type()->byte_width();
-  if (width != -1) {
-    return width;
-  }
+using ValueLength = uint64_t;
+
+size_t GetWidth(const std::shared_ptr<arrow::Array>& array, int row) {
   switch (array->type_id()) {
+    case arrow::Type::BOOL:
+      return sizeof(bool);
     case arrow::Type::STRING:
-      return sizeof(uint32_t) + (static_cast<const arrow::StringArray*>(array.get())->GetView(row)).size();
+      return sizeof(ValueLength) + static_cast<const arrow::StringArray*>(array.get())->GetView(row).size();
     case arrow::Type::BINARY:
-      return sizeof(uint32_t) + (static_cast<const arrow::BinaryArray*>(array.get())->GetView(row)).size();
+      return sizeof(ValueLength) + static_cast<const arrow::BinaryArray*>(array.get())->GetView(row).size();
+    case arrow::Type::FIXED_SIZE_BINARY:
+    case arrow::Type::DECIMAL128:
+      return sizeof(ValueLength) + array->type()->byte_width();
     default:
-      throw arrow::Status::NotImplemented("GetWidth: unexpected type");
+      const auto width = array->type()->byte_width();
+      if (width == -1) {
+        throw arrow::Status::NotImplemented("GetWidth: unexpected type");
+      }
+      return width;
   }
 }
 
@@ -33,10 +41,10 @@ requires(std::is_arithmetic_v<T>) {
 // clang-format on
 
 size_t WriteStringViewToData(std::string_view value, uint8_t* data) {
-  uint32_t sz = value.size();
+  const ValueLength sz = value.size();
   std::memcpy(data, &sz, sizeof(sz));
-  std::memcpy(data + sizeof(uint32_t), value.data(), value.size());
-  return (sizeof(sz) + value.size());
+  std::memcpy(data + sizeof(sz), value.data(), value.size());
+  return sizeof(sz) + value.size();
 }
 
 size_t WriteToData(const std::shared_ptr<arrow::Array>& array, int row, uint8_t* data) {
@@ -97,24 +105,30 @@ size_t WriteToData(const std::shared_ptr<arrow::Array>& array, int row, uint8_t*
 
 // TODO(gmusya): speed up this
 GenericDeleteKey::GenericDeleteKey(const std::vector<std::shared_ptr<arrow::Array>>& arrays, int row,
-                                   const std::shared_ptr<MemoryState>& shared_state)
-    : shared_state_(shared_state) {
+                                   const std::shared_ptr<MemoryState>& shared_state) {
   uint64_t null_bitmask = 0;
-  uint64_t total_width = 0;
+  size_ = sizeof(null_bitmask);
   for (uint64_t i = 0; i < arrays.size(); ++i) {
     const auto& array = arrays[i];
     if (array->IsNull(row)) {
       null_bitmask |= (1ull << i);
     } else {
-      total_width += GetWidth(array, row);
+      const auto width = GetWidth(array, row);
+      if (width > std::numeric_limits<size_t>::max() - size_) {
+        throw arrow::Status::CapacityError("Equality delete key size overflow");
+      }
+      size_ += width;
     }
   }
-  shared_state->Allocate<uint32_t>();
-  uint32_t size = sizeof(null_bitmask) + total_width;
-  shared_state->AllocateArray<uint8_t>(size);
-  uint8_t* data = new uint8_t[size];
-  size_t first_unused_ = 0;
-  first_unused_ += WritePrimitiveToData(null_bitmask, data);
+  shared_state->CheckLimitsBeforeAllocation(size_);
+  auto buffer = std::make_unique_for_overwrite<uint8_t[]>(size_);
+  shared_state->AllocateArray<uint8_t>(size_);
+  data_ = std::shared_ptr<uint8_t[]>(buffer.release(), [shared_state, size = size_](uint8_t* bytes) {
+    delete[] bytes;
+    shared_state->DeallocateArray<uint8_t>(size);
+  });
+  uint8_t* data = data_.get();
+  size_t first_unused_ = WritePrimitiveToData(null_bitmask, data);
   for (uint64_t i = 0; i < arrays.size(); ++i) {
     const auto& array = arrays[i];
     if (array->IsNull(row)) {
@@ -122,7 +136,6 @@ GenericDeleteKey::GenericDeleteKey(const std::vector<std::shared_ptr<arrow::Arra
     }
     first_unused_ += WriteToData(array, row, data + first_unused_);
   }
-  sized_ptr_ = SizedPtr(data, size);
 }
 
 arrow::Status GenericEqualityDelete::Add(const std::vector<std::shared_ptr<arrow::Array>>& arrays, uint64_t rows_count,

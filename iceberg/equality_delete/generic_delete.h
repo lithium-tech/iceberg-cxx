@@ -10,67 +10,23 @@
 
 namespace iceberg {
 
-class SizedPtr {
- public:
-  SizedPtr() = default;
-  SizedPtr(uint8_t* data, uint64_t size)
-      : data_with_size_(std::bit_cast<uint8_t*>(std::bit_cast<uint64_t>(data) + (size << kDataBits)),
-                        SizedPtrDeleter()) {}
-
-  SizedPtr(const SizedPtr&) = default;
-  SizedPtr& operator=(const SizedPtr&) = default;
-
-  SizedPtr(SizedPtr&&) = default;
-  SizedPtr& operator=(SizedPtr&&) = default;
-
-  inline uint8_t* Data() const {
-    return std::bit_cast<uint8_t*>(std::bit_cast<uint64_t>(data_with_size_.get()) & kDataMask);
-  }
-
-  inline uint32_t Size() const { return std::bit_cast<uint64_t>(data_with_size_.get()) >> kDataBits; }
-
- private:
-  class SizedPtrDeleter {
-   public:
-    inline void operator()(uint8_t* ptr) { delete[] std::bit_cast<uint8_t*>(std::bit_cast<uint64_t>(ptr) & kDataMask); }
-  };
-
-  friend SizedPtrDeleter;
-
-  static constexpr uint64_t kDataBits = 48;
-  static constexpr uint64_t kDataMask = ((1ull << kDataBits) - 1);
-
-  std::shared_ptr<uint8_t[]> data_with_size_ = nullptr;
-};
-
 class GenericDeleteKey {
  public:
   GenericDeleteKey(const std::vector<std::shared_ptr<arrow::Array>>& arrays, int row,
                    const std::shared_ptr<MemoryState>& shared_state);
 
   inline bool operator==(const GenericDeleteKey& other) const {
-    return sized_ptr_.Size() == other.sized_ptr_.Size() &&
-           std::memcmp(sized_ptr_.Data(), other.sized_ptr_.Data(), sized_ptr_.Size()) == 0;
+    return size_ == other.size_ && std::memcmp(data_.get(), other.data_.get(), size_) == 0;
   }
 
   template <typename H>
   friend H AbslHashValue(H h, const GenericDeleteKey& key) {
-    return H::combine(std::move(h),
-                      std::string_view(reinterpret_cast<const char*>(key.sized_ptr_.Data()), key.sized_ptr_.Size()));
-  }
-
-  size_t Size() const { return sized_ptr_.Size(); }
-
-  ~GenericDeleteKey() {
-    if (shared_state_) {
-      shared_state_->Deallocate<uint32_t>();
-      shared_state_->DeallocateArray<uint8_t>(sized_ptr_.Size());
-    }
+    return H::combine(std::move(h), std::string_view(reinterpret_cast<const char*>(key.data_.get()), key.size_));
   }
 
  private:
-  SizedPtr sized_ptr_;
-  std::shared_ptr<MemoryState> shared_state_;
+  std::shared_ptr<uint8_t[]> data_;
+  size_t size_;
 };
 
 class GenericEqualityDelete : public EqualityDelete {
