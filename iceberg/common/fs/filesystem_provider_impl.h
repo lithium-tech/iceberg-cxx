@@ -79,6 +79,7 @@ class S3FileSystemGetter : public IFileSystemGetter {
     options.region = config_.region;
     options.connect_timeout = config_.connect_timeout.count() / 1000.0;
     options.request_timeout = config_.request_timeout.count() / 1000.0;
+    options.force_virtual_addressing = true;
     return options;
   }
 
