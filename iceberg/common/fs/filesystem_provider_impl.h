@@ -56,6 +56,7 @@ class S3FileSystemGetter : public IFileSystemGetter {
     std::chrono::milliseconds connect_timeout;
     std::chrono::milliseconds request_timeout;
     uint32_t retry_max_attempts;
+    bool force_virtual_addressing;
   };
 
   explicit S3FileSystemGetter(const Config& config) : config_(config) {}
@@ -79,7 +80,7 @@ class S3FileSystemGetter : public IFileSystemGetter {
     options.region = config_.region;
     options.connect_timeout = config_.connect_timeout.count() / 1000.0;
     options.request_timeout = config_.request_timeout.count() / 1000.0;
-    options.force_virtual_addressing = true;
+    options.force_virtual_addressing = config_.force_virtual_addressing;
     return options;
   }
 
